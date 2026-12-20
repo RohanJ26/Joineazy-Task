@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "db:reset": "node src/seed.js"
+    "start:prod": "node src/setup.js && node src/index.js",
+    "db:setup": "node src/setup.js",
+    "db:reset": "node src/seed.js",
+    "db:create-admin": "node src/create-admin.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

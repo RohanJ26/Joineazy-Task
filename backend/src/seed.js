@@ -17,6 +17,7 @@ const people = [
 ]
 
 async function main() {
+  await pool.query('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;')
   await pool.query(schema)
 
   const studentHash = await bcrypt.hash('student123', 10)

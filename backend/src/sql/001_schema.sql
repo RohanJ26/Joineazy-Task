@@ -1,11 +1,22 @@
-DROP SCHEMA IF EXISTS public CASCADE;
-CREATE SCHEMA public;
+DO $$ BEGIN
+  CREATE TYPE user_role AS ENUM ('student', 'admin');
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;
 
-CREATE TYPE user_role AS ENUM ('student', 'admin');
-CREATE TYPE invite_status AS ENUM ('pending', 'accepted', 'declined');
-CREATE TYPE assignment_audience AS ENUM ('group', 'all_students');
+DO $$ BEGIN
+  CREATE TYPE invite_status AS ENUM ('pending', 'accepted', 'declined');
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;
 
-CREATE TABLE users (
+DO $$ BEGIN
+  CREATE TYPE assignment_audience AS ENUM ('group', 'all_students');
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END $$;
+
+CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
@@ -19,21 +30,21 @@ CREATE TABLE users (
   )
 );
 
-CREATE TABLE groups (
+CREATE TABLE IF NOT EXISTS groups (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   name TEXT NOT NULL,
   creator_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE group_members (
+CREATE TABLE IF NOT EXISTS group_members (
   group_id UUID NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (group_id, user_id)
 );
 
-CREATE TABLE group_invites (
+CREATE TABLE IF NOT EXISTS group_invites (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   group_id UUID NOT NULL REFERENCES groups (id) ON DELETE CASCADE,
   inviter_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -43,11 +54,11 @@ CREATE TABLE group_invites (
   responded_at TIMESTAMPTZ
 );
 
-CREATE UNIQUE INDEX group_invites_one_pending
+CREATE UNIQUE INDEX IF NOT EXISTS group_invites_one_pending
   ON group_invites (group_id, invitee_id)
   WHERE status = 'pending';
 
-CREATE TABLE assignments (
+CREATE TABLE IF NOT EXISTS assignments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
@@ -64,7 +75,7 @@ CREATE TABLE assignments (
   )
 );
 
-CREATE TABLE submissions (
+CREATE TABLE IF NOT EXISTS submissions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   assignment_id UUID NOT NULL REFERENCES assignments (id) ON DELETE CASCADE,
   group_id UUID REFERENCES groups (id) ON DELETE CASCADE,
@@ -77,15 +88,15 @@ CREATE TABLE submissions (
   )
 );
 
-CREATE UNIQUE INDEX submissions_one_per_group
+CREATE UNIQUE INDEX IF NOT EXISTS submissions_one_per_group
   ON submissions (assignment_id, group_id)
   WHERE group_id IS NOT NULL;
 
-CREATE UNIQUE INDEX submissions_one_per_student
+CREATE UNIQUE INDEX IF NOT EXISTS submissions_one_per_student
   ON submissions (assignment_id, user_id)
   WHERE user_id IS NOT NULL;
 
-CREATE INDEX group_members_user_idx ON group_members (user_id);
-CREATE INDEX assignments_group_idx ON assignments (group_id);
-CREATE INDEX assignments_audience_idx ON assignments (audience);
-CREATE INDEX submissions_assignment_idx ON submissions (assignment_id);
+CREATE INDEX IF NOT EXISTS group_members_user_idx ON group_members (user_id);
+CREATE INDEX IF NOT EXISTS assignments_group_idx ON assignments (group_id);
+CREATE INDEX IF NOT EXISTS assignments_audience_idx ON assignments (audience);
+CREATE INDEX IF NOT EXISTS submissions_assignment_idx ON submissions (assignment_id);

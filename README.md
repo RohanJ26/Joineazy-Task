@@ -181,15 +181,21 @@ The SQL file is `backend/src/sql/001_schema.sql`.
 - Passwords are hashed with bcrypt. Queries are parameterized.
 - Docker runs Postgres locally. The frontend and API stay separate processes so the UI can be hosted on Vercel or Netlify and the API on a host that can reach Postgres.
 
-## Deploy
+## Deploy to Render
 
-1. Create a hosted Postgres database and set `DATABASE_URL`.
-2. Set `JWT_SECRET` to a long random string, `CLIENT_ORIGIN` to the frontend URL, and `PORT` as the host requires.
-3. Run `npm run db:reset` once against that database, or run the schema SQL and create the teacher with a real password.
-4. Start the API with `npm start` from `backend`.
-5. Build the frontend with `VITE_API_URL` set to the public API origin, and deploy `frontend/dist`.
+The root `render.yaml` defines a static frontend, Node API, and PostgreSQL database. To deploy:
 
-`VITE_API_URL` is empty in local dev because Vite proxies `/api`. In production it must be the full API origin, with no trailing slash.
+1. Push the repository to GitHub and connect it to Render with **New > Blueprint**.
+2. Confirm the API and PostgreSQL use the Free plans in Render's review. Enter `ADMIN_NAME`, `ADMIN_EMAIL`, and a unique `ADMIN_PASSWORD` of at least 12 characters in Render's secret prompts. Do not put these values in Git.
+3. Render creates the schema on API startup and creates the admin account once after the first successful API deployment.
+4. After the first deployment, remove the three `ADMIN_*` variables from the API service's Render environment. Keep `DATABASE_URL`, `JWT_SECRET`, and `CLIENT_ORIGIN`.
+5. Open the frontend's Render URL and sign in with the admin credentials you chose. Students can register through the app.
+
+The demo `npm run db:reset` command drops the schema and loads predictable demo accounts. Use it only with a disposable local database, never on a deployed database. The production startup command applies the schema without dropping existing data.
+
+Render's Free web services sleep while idle, and Free PostgreSQL databases expire 30 days after creation. Free tiers are for demos and testing, not durable production use. Render notes some usage overages can incur charges if a payment method is attached; review the limits and set a workspace spend limit before deploying.
+
+`VITE_API_URL` is empty in local dev because Vite proxies `/api`. The Render Blueprint sets it to the API's public URL for production.
 
 ## Layout
 
