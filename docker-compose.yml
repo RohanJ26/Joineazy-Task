@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: joineazy
+      POSTGRES_PASSWORD: joineazy
+      POSTGRES_DB: joineazy
+    ports:
+      - "5433:5432"
+    volumes:
+      - joineazy_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U joineazy -d joineazy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  joineazy_pg:
