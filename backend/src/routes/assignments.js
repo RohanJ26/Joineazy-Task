@@ -1,116 +1,175 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { query } from '../db.js'
-import { asyncHandler, HttpError } from '../lib/http.js'
+import { assertUuid, asyncHandler, HttpError, parse } from '../lib/http.js'
+import {
+  assertEnrolled,
+  assertProfessorOwns,
+  groupForStudent,
+  loadCourse,
+  loadCourseForViewer,
+} from '../lib/access.js'
+import {
+  loadGroupMembers,
+  loadGroupTargets,
+  loadIndividualTargets,
+  loadProfessorAssignments,
+  loadStudentAssignments,
+  percent,
+} from '../lib/assignments.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 
 const router = Router()
 router.use(requireAuth)
 
-const writeSchema = z.object({
-  title: z.string().trim().min(3).max(140),
-  description: z.string().trim().max(5000).optional().default(''),
-  dueAt: z.string().datetime({ offset: true }).or(z.string().datetime()),
-  oneDriveUrl: z
-    .string()
+const assignmentFields = {
+  title: z
+    .string({ required_error: 'Enter a title' })
     .trim()
-    .url()
+    .min(3, 'Title must be at least 3 characters')
+    .max(140, 'Title is too long'),
+  description: z.string().trim().max(5000, 'Description is too long').optional().default(''),
+  dueAt: z
+    .string({ required_error: 'Choose a due date' })
+    .datetime({ offset: true, message: 'Enter a valid due date and time' }),
+  oneDriveUrl: z
+    .string({ required_error: 'Paste the OneDrive link' })
+    .trim()
+    .url('Enter a valid link')
     .refine((value) => value.startsWith('https://'), 'The submission link must start with https://'),
+  submissionType: z.enum(['individual', 'group'], {
+    errorMap: () => ({ message: 'Choose Individual or Group' }),
+  }),
+}
+
+const createSchema = z.object({
+  courseId: z.string({ required_error: 'Choose a course' }).uuid('Choose a course'),
+  ...assignmentFields,
 })
+const updateSchema = z.object({ ...assignmentFields })
+const acknowledgeSchema = z.object({
+  acknowledged: z.literal(true, {
+    errorMap: () => ({ message: 'Confirm that you have uploaded your work first' }),
+  }),
+})
+const statusSchema = z.enum(['submitted', 'pending', 'overdue'])
 
-const createSchema = writeSchema.and(
-  z.discriminatedUnion('audience', [
-    z.object({ audience: z.literal('all_students') }),
-    z.object({
-      audience: z.literal('group'),
-      groupId: z.string().uuid(),
-    }),
-  ])
-)
-
-function parse(schema, body) {
-  const result = schema.safeParse(body)
-  if (!result.success) {
-    throw new HttpError(400, result.error.issues[0]?.message || 'Check the form and try again')
-  }
-  return result.data
+async function loadAssignment(id) {
+  const assignmentId = assertUuid(id, 'Assignment not found')
+  const { rows } = await query(
+    `SELECT a.id, a.course_id, a.title, a.description, a.due_at, a.onedrive_url, a.submission_type,
+            a.created_by, a.created_at, a.updated_at,
+            c.code AS course_code, c.title AS course_title, c.professor_id
+     FROM assignments a
+     JOIN courses c ON c.id = a.course_id
+     WHERE a.id = $1`,
+    [assignmentId]
+  )
+  if (!rows[0]) throw new HttpError(404, 'Assignment not found')
+  return rows[0]
 }
 
-function mapAssignment(row) {
-  return {
-    id: row.id,
-    title: row.title,
-    description: row.description,
-    dueAt: row.due_at,
-    oneDriveUrl: row.onedrive_url,
-    audience: row.audience,
-    groupId: row.group_id,
-    groupName: row.group_name || null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    confirmed: Boolean(row.confirmed_at),
-    confirmedAt: row.confirmed_at || null,
-    confirmedByName: row.confirmed_by_name || null,
+function assertOwnsAssignment(assignment, user, status = 404) {
+  if (user.role !== 'admin' || assignment.professor_id !== user.id) {
+    throw new HttpError(status, status === 404 ? 'Assignment not found' : 'You can only manage courses you teach')
   }
 }
-
-const studentListSql = `
-  SELECT a.id, a.title, a.description, a.due_at, a.onedrive_url, a.audience,
-         a.group_id, g.name AS group_name, a.created_at, a.updated_at,
-         s.confirmed_at, cu.name AS confirmed_by_name
-  FROM assignments a
-  LEFT JOIN groups g ON g.id = a.group_id
-  LEFT JOIN submissions s ON s.assignment_id = a.id
-    AND (
-      (a.audience = 'all_students' AND s.user_id = $1)
-      OR (a.audience = 'group' AND s.group_id = a.group_id)
-    )
-  LEFT JOIN users cu ON cu.id = s.confirmed_by
-  WHERE a.audience = 'all_students'
-     OR a.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)
-  ORDER BY a.due_at
-`
 
 router.get(
   '/',
   asyncHandler(async (req, res) => {
     if (req.user.role === 'admin') {
-      const { rows } = await query(
-        `SELECT a.id, a.title, a.description, a.due_at, a.onedrive_url, a.audience,
-                a.group_id, g.name AS group_name, a.created_at, a.updated_at,
-                CASE
-                  WHEN a.audience = 'group' THEN
-                    CASE WHEN EXISTS (
-                      SELECT 1 FROM submissions s
-                      WHERE s.assignment_id = a.id AND s.group_id = a.group_id
-                    ) THEN 1 ELSE 0 END
-                  ELSE (
-                    SELECT count(*)::int FROM submissions s
-                    WHERE s.assignment_id = a.id AND s.user_id IS NOT NULL
-                  )
-                END AS confirmed_count,
-                CASE
-                  WHEN a.audience = 'group' THEN 1
-                  ELSE (SELECT count(*)::int FROM users WHERE role = 'student')
-                END AS total_count
-         FROM assignments a
-         LEFT JOIN groups g ON g.id = a.group_id
-         ORDER BY a.due_at`
-      )
+      let courseId = null
+      if (req.query.courseId !== undefined) {
+        const course = await loadCourse(req.query.courseId)
+        assertProfessorOwns(course, req.user)
+        courseId = course.id
+      }
+      res.json({ assignments: await loadProfessorAssignments(req.user.id, courseId) })
+      return
+    }
+
+    let courseId = null
+    if (req.query.courseId !== undefined) {
+      const { course } = await loadCourseForViewer(req.query.courseId, req.user)
+      courseId = course.id
+    }
+    let assignments = await loadStudentAssignments(req.user.id, courseId)
+    if (req.query.status !== undefined) {
+      const status = parse(statusSchema, req.query.status)
+      assignments = assignments.filter((item) => item.status === status)
+    }
+    res.json({ assignments })
+  })
+)
+
+router.get(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const assignment = await loadAssignment(req.params.id)
+
+    if (req.user.role === 'admin') {
+      assertOwnsAssignment(assignment, req.user)
+
+      const targets =
+        assignment.submission_type === 'individual'
+          ? await loadIndividualTargets(assignment)
+          : await loadGroupTargets(assignment)
+
+      const submitted = targets.filter((item) => item.status === 'submitted').length
+      const overdue = targets.filter((item) => item.status === 'overdue').length
+      const pending = targets.length - submitted - overdue
+      const progress = {
+        submitted,
+        total: targets.length,
+        remaining: targets.length - submitted,
+        percent: percent(submitted, targets.length),
+        overdue,
+      }
+
+      let visibleTargets = targets
+      if (req.query.status !== undefined && req.query.status !== 'all') {
+        const status = parse(statusSchema, req.query.status)
+        visibleTargets = targets.filter((item) => item.status === status)
+      }
+
       res.json({
-        assignments: rows.map((row) => ({
-          ...mapAssignment({ ...row, confirmed_at: null, confirmed_by_name: null }),
-          confirmed: undefined,
-          confirmedAt: undefined,
-          confirmedByName: undefined,
-          progress: { confirmed: row.confirmed_count, total: row.total_count },
-        })),
+        assignment: {
+          id: assignment.id,
+          courseId: assignment.course_id,
+          courseCode: assignment.course_code,
+          courseTitle: assignment.course_title,
+          title: assignment.title,
+          description: assignment.description,
+          dueAt: assignment.due_at,
+          oneDriveUrl: assignment.onedrive_url,
+          submissionType: assignment.submission_type,
+          createdAt: assignment.created_at,
+          updatedAt: assignment.updated_at,
+          progress,
+          counts: { submitted, pending, overdue, total: targets.length },
+          targets: visibleTargets,
+          hasSubmissions: submitted > 0,
+          isPastDue: new Date(assignment.due_at).getTime() < Date.now(),
+        },
       })
       return
     }
 
-    const { rows } = await query(studentListSql, [req.user.id])
-    res.json({ assignments: rows.map(mapAssignment) })
+    const visible = await loadStudentAssignments(req.user.id, assignment.course_id)
+    const mine = visible.find((item) => item.id === assignment.id)
+    if (!mine) throw new HttpError(404, 'Assignment not found')
+
+    let group = mine.group
+    if (group && mine.submissionType === 'group') {
+      const members = await loadGroupMembers(group.id)
+      group = {
+        ...group,
+        members: members.map((member) => ({ ...member, acknowledged: mine.submitted })),
+      }
+    }
+
+    res.json({ assignment: { ...mine, group } })
   })
 )
 
@@ -119,75 +178,24 @@ router.post(
   requireRole('admin'),
   asyncHandler(async (req, res) => {
     const input = parse(createSchema, req.body)
-    let groupId = null
-    if (input.audience === 'group') {
-      const group = await query(`SELECT id, name FROM groups WHERE id = $1`, [input.groupId])
-      if (!group.rows[0]) throw new HttpError(400, 'Choose a group that still exists')
-      groupId = group.rows[0].id
-    }
+    const course = await loadCourse(input.courseId)
+    assertProfessorOwns(course, req.user)
+
     const { rows } = await query(
-      `INSERT INTO assignments (title, description, due_at, onedrive_url, audience, group_id, created_by)
+      `INSERT INTO assignments (title, description, due_at, oneDrive_url, submission_type, course_id, created_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id`,
-      [input.title, input.description, input.dueAt, input.oneDriveUrl, input.audience, groupId, req.user.id]
+      [
+        input.title,
+        input.description,
+        input.dueAt,
+        input.oneDriveUrl,
+        input.submissionType,
+        course.id,
+        req.user.id,
+      ]
     )
     res.status(201).json({ id: rows[0].id })
-  })
-)
-
-router.get(
-  '/:id',
-  asyncHandler(async (req, res) => {
-    const assignment = await loadVisibleAssignment(req.params.id, req.user)
-    const payload = { assignment: mapAssignment(assignment) }
-
-    if (req.user.role === 'admin') {
-      if (assignment.audience === 'group') {
-        const members = await query(
-          `SELECT u.id, u.name, u.email, u.student_id, (u.id = g.creator_id) AS is_owner
-           FROM group_members m
-           JOIN users u ON u.id = m.user_id
-           JOIN groups g ON g.id = m.group_id
-           WHERE m.group_id = $1
-           ORDER BY is_owner DESC, u.name`,
-          [assignment.group_id]
-        )
-        payload.progress = { confirmed: assignment.confirmed_at ? 1 : 0, total: 1 }
-        payload.members = members.rows.map((row) => ({
-          id: row.id,
-          name: row.name,
-          email: row.email,
-          studentId: row.student_id,
-          isOwner: row.is_owner,
-          confirmed: Boolean(assignment.confirmed_at),
-        }))
-      } else {
-        const students = await query(
-          `SELECT u.id, u.name, u.email, u.student_id, s.confirmed_at, cu.name AS confirmed_by_name
-           FROM users u
-           LEFT JOIN submissions s ON s.assignment_id = $1 AND s.user_id = u.id
-           LEFT JOIN users cu ON cu.id = s.confirmed_by
-           WHERE u.role = 'student'
-           ORDER BY u.name`,
-          [assignment.id]
-        )
-        payload.students = students.rows.map((row) => ({
-          id: row.id,
-          name: row.name,
-          email: row.email,
-          studentId: row.student_id,
-          confirmed: Boolean(row.confirmed_at),
-          confirmedAt: row.confirmed_at,
-          confirmedByName: row.confirmed_by_name,
-        }))
-        payload.progress = {
-          confirmed: payload.students.filter((student) => student.confirmed).length,
-          total: payload.students.length,
-        }
-      }
-    }
-
-    res.json(payload)
   })
 )
 
@@ -195,16 +203,34 @@ router.patch(
   '/:id',
   requireRole('admin'),
   asyncHandler(async (req, res) => {
-    const input = parse(writeSchema, req.body)
-    const { rows } = await query(
+    const assignment = await loadAssignment(req.params.id)
+    assertOwnsAssignment(assignment, req.user, 403)
+    const input = parse(updateSchema, req.body)
+
+    if (input.submissionType !== assignment.submission_type) {
+      const { rows } = await query(
+        `SELECT count(*)::int AS count FROM submissions WHERE assignment_id = $1`,
+        [assignment.id]
+      )
+      if (rows[0].count > 0) {
+        throw new HttpError(409, 'The submission type cannot change after a submission is acknowledged')
+      }
+    }
+
+    await query(
       `UPDATE assignments
-       SET title = $1, description = $2, due_at = $3, onedrive_url = $4, updated_at = now()
-       WHERE id = $5
-       RETURNING id`,
-      [input.title, input.description, input.dueAt, input.oneDriveUrl, req.params.id]
+       SET title = $1, description = $2, due_at = $3, onedrive_url = $4, submission_type = $5, updated_at = now()
+       WHERE id = $6`,
+      [
+        input.title,
+        input.description,
+        input.dueAt,
+        input.oneDriveUrl,
+        input.submissionType,
+        assignment.id,
+      ]
     )
-    if (!rows[0]) throw new HttpError(404, 'Assignment not found')
-    res.json({ id: rows[0].id })
+    res.json({ ok: true })
   })
 )
 
@@ -212,83 +238,71 @@ router.delete(
   '/:id',
   requireRole('admin'),
   asyncHandler(async (req, res) => {
-    const { rowCount } = await query(`DELETE FROM assignments WHERE id = $1`, [req.params.id])
-    if (!rowCount) throw new HttpError(404, 'Assignment not found')
+    const assignment = await loadAssignment(req.params.id)
+    assertOwnsAssignment(assignment, req.user, 403)
+    await query(`DELETE FROM assignments WHERE id = $1`, [assignment.id])
     res.json({ ok: true })
   })
 )
 
 router.post(
-  '/:id/confirm',
+  '/:id/acknowledge',
   requireRole('student'),
   asyncHandler(async (req, res) => {
-    if (req.body?.acknowledged !== true) {
-      throw new HttpError(400, 'Confirm only after acknowledging the submission')
+    const assignment = await loadAssignment(req.params.id)
+    await assertEnrolled(assignment.course_id, req.user.id)
+    parse(acknowledgeSchema, req.body)
+
+    if (assignment.submission_type === 'individual') {
+      try {
+        const { rows } = await query(
+          `INSERT INTO submissions (assignment_id, user_id, confirmed_by)
+           VALUES ($1, $2, $2)
+           RETURNING confirmed_at`,
+          [assignment.id, req.user.id]
+        )
+        res.status(201).json({
+          acknowledged: true,
+          scope: 'individual',
+          submittedAt: rows[0].confirmed_at,
+          submittedByName: req.user.name,
+        })
+      } catch (error) {
+        if (error.code === '23505') throw new HttpError(409, 'You have already acknowledged this assignment')
+        throw error
+      }
+      return
     }
-    const assignment = await loadVisibleAssignment(req.params.id, req.user)
-    if (assignment.confirmed_at) {
-      throw new HttpError(409, 'This submission is already confirmed')
+
+    const group = await groupForStudent(assignment.course_id, req.user.id)
+    if (!group) {
+      throw new HttpError(409, 'Create or join a group for this course before acknowledging a group assignment')
+    }
+    if (group.creator_id !== req.user.id) {
+      throw new HttpError(403, 'Only the group leader can acknowledge a group submission')
     }
 
     try {
-      if (assignment.audience === 'group') {
-        await query(
-          `INSERT INTO submissions (assignment_id, group_id, confirmed_by)
-           VALUES ($1, $2, $3)`,
-          [assignment.id, assignment.group_id, req.user.id]
-        )
-      } else {
-        await query(
-          `INSERT INTO submissions (assignment_id, user_id, confirmed_by)
-           VALUES ($1, $2, $3)`,
-          [assignment.id, req.user.id, req.user.id]
-        )
-      }
+      const { rows } = await query(
+        `INSERT INTO submissions (assignment_id, group_id, confirmed_by)
+         VALUES ($1, $2, $3)
+         RETURNING confirmed_at`,
+        [assignment.id, group.id, req.user.id]
+      )
+      res.status(201).json({
+        acknowledged: true,
+        scope: 'group',
+        submittedAt: rows[0].confirmed_at,
+        submittedByName: req.user.name,
+        group: { id: group.id, name: group.name },
+      })
     } catch (error) {
       if (error.code === '23505') {
-        throw new HttpError(409, 'This submission is already confirmed')
+        throw new HttpError(409, 'This group submission has already been acknowledged')
       }
       throw error
     }
-
-    res.status(201).json({ confirmed: true })
   })
 )
-
-async function loadVisibleAssignment(id, user) {
-  if (user.role === 'admin') {
-    const { rows } = await query(
-      `SELECT a.*, g.name AS group_name, s.confirmed_at, cu.name AS confirmed_by_name
-       FROM assignments a
-       LEFT JOIN groups g ON g.id = a.group_id
-       LEFT JOIN submissions s ON s.assignment_id = a.id AND s.group_id = a.group_id
-       LEFT JOIN users cu ON cu.id = s.confirmed_by
-       WHERE a.id = $1`,
-      [id]
-    )
-    if (!rows[0]) throw new HttpError(404, 'Assignment not found')
-    return rows[0]
-  }
-
-  const { rows } = await query(
-    `SELECT a.*, g.name AS group_name, s.confirmed_at, cu.name AS confirmed_by_name
-     FROM assignments a
-     LEFT JOIN groups g ON g.id = a.group_id
-     LEFT JOIN submissions s ON s.assignment_id = a.id
-       AND (
-         (a.audience = 'all_students' AND s.user_id = $1)
-         OR (a.audience = 'group' AND s.group_id = a.group_id)
-       )
-     LEFT JOIN users cu ON cu.id = s.confirmed_by
-     WHERE a.id = $2
-       AND (
-         a.audience = 'all_students'
-         OR a.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)
-       )`,
-    [user.id, id]
-  )
-  if (!rows[0]) throw new HttpError(404, 'Assignment not found')
-  return rows[0]
-}
 
 export default router

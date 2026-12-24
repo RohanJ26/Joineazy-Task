@@ -1,4 +1,19 @@
-const base = import.meta.env.VITE_API_URL || ''
+const base = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
+const TOKEN_KEY = 'joineazy.token'
+
+export const apiBase = base
+
+export function getToken() {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+export function setToken(token) {
+  localStorage.setItem(TOKEN_KEY, token)
+}
+
+export function clearToken() {
+  localStorage.removeItem(TOKEN_KEY)
+}
 
 let onUnauthorized = () => {}
 
@@ -6,36 +21,39 @@ export function setUnauthorizedHandler(handler) {
   onUnauthorized = handler
 }
 
-export function getToken() {
-  return localStorage.getItem('token')
-}
-
-export function setToken(token) {
-  localStorage.setItem('token', token)
-}
-
-export function clearToken() {
-  localStorage.removeItem('token')
-}
-
-export async function api(path, { method = 'GET', body } = {}) {
-  const headers = {}
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
-  const token = getToken()
-  if (token) headers.Authorization = `Bearer ${token}`
-
-  const response = await fetch(`${base}${path}`, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
-
-  const data = await response.json().catch(() => ({}))
-  if (response.status === 401 && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
-    onUnauthorized()
+export class ApiError extends Error {
+  constructor(message, status = 0) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
   }
+}
+
+export async function api(path, { method = 'GET', body, token } = {}) {
+  const authToken = token === null ? null : token ?? getToken()
+
+  let response
+  try {
+    response = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    })
+  } catch {
+    throw new ApiError('Cannot reach the server. Check your connection and try again.', 0)
+  }
+
+  const data = await response.json().catch(() => null)
+
   if (!response.ok) {
-    throw new Error(data.error || 'Request failed')
+    if (response.status === 401 && authToken) onUnauthorized()
+    throw new ApiError(data?.error || 'Something went wrong. Please try again.', response.status)
   }
+
   return data
 }
+
+export const fetcher = (path) => api(path)

@@ -1,19 +1,10 @@
-import fs from 'fs'
-import path from 'path'
-import { fileURLToPath } from 'url'
 import { pool } from './db.js'
+import { runMigrations } from './migrate.js'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const schema = fs.readFileSync(path.join(__dirname, 'sql', '001_schema.sql'), 'utf8')
-
-async function main() {
-  await pool.query(schema)
-  console.log('Database schema is ready')
-}
-
-main()
+runMigrations()
+  .then(() => console.log('Database schema is ready'))
   .catch((error) => {
-    console.error(error)
+    console.error(error.message)
     process.exitCode = 1
   })
   .finally(() => pool.end())

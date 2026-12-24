@@ -1,41 +1,30 @@
 import bcrypt from 'bcryptjs'
-import { z } from 'zod'
-import { pool } from './db.js'
+import { pool, query } from './db.js'
 
-const adminSchema = z.object({
-  name: z.string().trim().min(2).max(80),
-  email: z.string().trim().email().max(160),
-  password: z.string().min(12).max(72),
-})
+const name = (process.env.ADMIN_NAME || '').trim()
+const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase()
+const password = process.env.ADMIN_PASSWORD || ''
 
 async function main() {
-  const input = adminSchema.parse({
-    name: process.env.ADMIN_NAME,
-    email: process.env.ADMIN_EMAIL,
-    password: process.env.ADMIN_PASSWORD,
-  })
-  const email = input.email.toLowerCase()
-  const passwordHash = await bcrypt.hash(input.password, 10)
-
-  try {
-    await pool.query(
-      `INSERT INTO users (name, email, password_hash, role, student_id)
-       VALUES ($1, $2, $3, 'admin', NULL)`,
-      [input.name, email, passwordHash]
-    )
-  } catch (error) {
-    if (error.code === '23505') {
-      throw new Error('An account already uses this email; choose a new admin email.')
-    }
-    throw error
+  if (!name || !email || password.length < 8) {
+    throw new Error('Set ADMIN_NAME, ADMIN_EMAIL and ADMIN_PASSWORD (at least 8 characters).')
   }
 
-  console.log(`Created admin account for ${email}`)
+  const passwordHash = await bcrypt.hash(password, 10)
+  const { rows } = await query(
+    `INSERT INTO users (name, email, password_hash, role)
+     VALUES ($1, $2, $3, 'admin')
+     ON CONFLICT (email) DO UPDATE
+       SET name = EXCLUDED.name, password_hash = EXCLUDED.password_hash
+     RETURNING id, email`,
+    [name, email, passwordHash]
+  )
+  console.log(`Professor account ready: ${rows[0].email}`)
 }
 
 main()
   .catch((error) => {
-    console.error(error)
+    console.error(error.message)
     process.exitCode = 1
   })
   .finally(() => pool.end())

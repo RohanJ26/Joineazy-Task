@@ -1,184 +1,126 @@
 import { Router } from 'express'
 import { query } from '../db.js'
 import { asyncHandler } from '../lib/http.js'
+import { loadProfessorAssignments, loadStudentAssignments, percent } from '../lib/assignments.js'
+import { professorCourses, studentCourses } from '../lib/courses.js'
+import { listPendingInvites } from '../lib/invites.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 
 const router = Router()
 router.use(requireAuth)
 
 router.get(
-  '/student/home',
+  '/student',
   requireRole('student'),
   asyncHandler(async (req, res) => {
-    const personal = await query(
-      `SELECT
-         (SELECT count(*)::int FROM assignments WHERE audience = 'all_students') AS total,
-         (SELECT count(*)::int
-            FROM submissions s
-            JOIN assignments a ON a.id = s.assignment_id
-           WHERE a.audience = 'all_students' AND s.user_id = $1) AS confirmed`,
-      [req.user.id]
-    )
-    const assignments = await query(
-      `SELECT a.id, a.title, a.due_at, a.onedrive_url, s.confirmed_at, cu.name AS confirmed_by_name
-       FROM assignments a
-       LEFT JOIN submissions s ON s.assignment_id = a.id AND s.user_id = $1
-       LEFT JOIN users cu ON cu.id = s.confirmed_by
-       WHERE a.audience = 'all_students'
-       ORDER BY a.due_at`,
-      [req.user.id]
-    )
-    const groups = await query(
-      `SELECT g.id, g.name, g.creator_id, u.name AS creator_name,
-              (SELECT count(*)::int FROM group_members gm WHERE gm.group_id = g.id) AS member_count,
-              (SELECT count(*)::int FROM assignments a WHERE a.group_id = g.id) AS total,
-              (SELECT count(*)::int
-                 FROM submissions s
-                 JOIN assignments a ON a.id = s.assignment_id
-                WHERE a.group_id = g.id AND s.group_id = g.id) AS confirmed
-       FROM groups g
-       JOIN group_members me ON me.group_id = g.id AND me.user_id = $1
-       JOIN users u ON u.id = g.creator_id
-       ORDER BY g.name`,
-      [req.user.id]
-    )
-    const invites = await query(
-      `SELECT i.id, i.created_at, g.id AS group_id, g.name AS group_name, u.name AS inviter_name
-       FROM group_invites i
-       JOIN groups g ON g.id = i.group_id
-       JOIN users u ON u.id = i.inviter_id
-       WHERE i.invitee_id = $1 AND i.status = 'pending'
-       ORDER BY i.created_at DESC`,
-      [req.user.id]
-    )
+    const [assignments, courses, invites] = await Promise.all([
+      loadStudentAssignments(req.user.id),
+      studentCourses(req.user.id),
+      listPendingInvites(req.user.id),
+    ])
+
+    const now = Date.now()
+    const weekAhead = now + 7 * 24 * 60 * 60 * 1000
+    const submitted = assignments.filter((item) => item.submitted).length
+    const overdue = assignments.filter((item) => item.status === 'overdue').length
+    const dueSoon = assignments.filter(
+      (item) => item.status === 'pending' && new Date(item.dueAt).getTime() <= weekAhead
+    ).length
 
     res.json({
-      personal: personal.rows[0],
-      assignments: assignments.rows.map((row) => ({
-        id: row.id,
-        title: row.title,
-        dueAt: row.due_at,
-        oneDriveUrl: row.onedrive_url,
-        audience: 'all_students',
-        confirmed: Boolean(row.confirmed_at),
-        confirmedAt: row.confirmed_at,
-        confirmedByName: row.confirmed_by_name,
-      })),
-      groups: groups.rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        creatorName: row.creator_name,
-        isOwner: row.creator_id === req.user.id,
-        memberCount: row.member_count,
-        progress: { confirmed: row.confirmed, total: row.total },
-      })),
-      invites: invites.rows.map((row) => ({
-        id: row.id,
-        createdAt: row.created_at,
-        groupId: row.group_id,
-        groupName: row.group_name,
-        inviterName: row.inviter_name,
-      })),
-    })
-  })
-)
-
-router.get(
-  '/admin/home',
-  requireRole('admin'),
-  asyncHandler(async (_req, res) => {
-    const counts = await query(
-      `SELECT
-         (SELECT count(*)::int FROM users WHERE role = 'student') AS students,
-         (SELECT count(*)::int FROM groups) AS groups,
-         (SELECT count(*)::int FROM assignments) AS assignments,
-         (SELECT count(*)::int FROM users u
-           WHERE u.role = 'student'
-             AND NOT EXISTS (SELECT 1 FROM group_members m WHERE m.user_id = u.id)) AS students_without_group,
-         (SELECT count(*)::int FROM group_invites WHERE status = 'pending') AS pending_invites`
-    )
-    const assignments = await query(
-      `SELECT a.id, a.title, a.due_at, a.audience, g.name AS group_name,
-              CASE
-                WHEN a.audience = 'group' THEN
-                  CASE WHEN EXISTS (
-                    SELECT 1 FROM submissions s
-                    WHERE s.assignment_id = a.id AND s.group_id = a.group_id
-                  ) THEN 1 ELSE 0 END
-                ELSE (
-                  SELECT count(*)::int FROM submissions s
-                  WHERE s.assignment_id = a.id AND s.user_id IS NOT NULL
-                )
-              END AS confirmed,
-              CASE
-                WHEN a.audience = 'group' THEN 1
-                ELSE (SELECT count(*)::int FROM users WHERE role = 'student')
-              END AS total
-       FROM assignments a
-       LEFT JOIN groups g ON g.id = a.group_id
-       ORDER BY a.due_at`
-    )
-    const row = counts.rows[0]
-    res.json({
-      counts: {
-        students: row.students,
-        groups: row.groups,
-        assignments: row.assignments,
-        studentsWithoutGroup: row.students_without_group,
-        pendingInvites: row.pending_invites,
+      greetingName: req.user.name.split(' ')[0],
+      summary: {
+        courses: courses.length,
+        total: assignments.length,
+        submitted,
+        pending: assignments.length - submitted,
+        overdue,
+        dueSoon,
+        percent: percent(submitted, assignments.length),
       },
-      assignments: assignments.rows.map((item) => ({
-        id: item.id,
-        title: item.title,
-        dueAt: item.due_at,
-        audience: item.audience,
-        groupName: item.group_name,
-        progress: { confirmed: item.confirmed, total: item.total },
-      })),
+      courses,
+      upNext: assignments.filter((item) => !item.submitted).slice(0, 4),
+      invites,
     })
   })
 )
 
 router.get(
-  '/admin/groups',
+  '/professor',
   requireRole('admin'),
-  asyncHandler(async (_req, res) => {
-    const { rows } = await query(
-      `SELECT g.id, g.name, g.created_at, u.name AS creator_name,
-              (SELECT count(*)::int FROM group_members m WHERE m.group_id = g.id) AS member_count,
-              (SELECT count(*)::int FROM group_invites i WHERE i.group_id = g.id AND i.status = 'pending') AS pending_invites,
-              (SELECT count(*)::int FROM assignments a WHERE a.group_id = g.id) AS total,
-              (SELECT count(*)::int
-                 FROM submissions s
-                 JOIN assignments a ON a.id = s.assignment_id
-                WHERE a.group_id = g.id AND s.group_id = g.id) AS confirmed,
-              COALESCE(
-                (SELECT json_agg(json_build_object(
-                    'id', su.id,
-                    'name', su.name,
-                    'email', su.email,
-                    'studentId', su.student_id,
-                    'isOwner', su.id = g.creator_id
-                  ) ORDER BY (su.id = g.creator_id) DESC, su.name)
-                 FROM group_members sm
-                 JOIN users su ON su.id = sm.user_id
-                 WHERE sm.group_id = g.id),
-                '[]'::json
-              ) AS members
-       FROM groups g
-       JOIN users u ON u.id = g.creator_id
-       ORDER BY g.name`
-    )
+  asyncHandler(async (req, res) => {
+    const [courses, assignments, studentCountResult, recentResult] = await Promise.all([
+      professorCourses(req.user.id),
+      loadProfessorAssignments(req.user.id),
+      query(
+        `SELECT count(DISTINCT ce.student_id)::int AS count
+         FROM course_enrollments ce
+         JOIN courses c ON c.id = ce.course_id
+         WHERE c.professor_id = $1`,
+        [req.user.id]
+      ),
+      query(
+        `SELECT s.confirmed_at, cu.name AS confirmed_by_name,
+                a.id AS assignment_id, a.title, a.submission_type,
+                c.code AS course_code, su.name AS student_name, g.name AS group_name
+         FROM submissions s
+         JOIN assignments a ON a.id = s.assignment_id
+         JOIN courses c ON c.id = a.course_id
+         JOIN users cu ON cu.id = s.confirmed_by
+         LEFT JOIN users su ON su.id = s.user_id
+         LEFT JOIN groups g ON g.id = s.group_id
+         WHERE c.professor_id = $1
+         ORDER BY s.confirmed_at DESC
+         LIMIT 6`,
+        [req.user.id]
+      ),
+    ])
+
+    let submitted = 0
+    let total = 0
+    let overdue = 0
+    for (const assignment of assignments) {
+      submitted += assignment.progress.submitted
+      total += assignment.progress.total
+      overdue += assignment.progress.overdue
+    }
+
+    const attention = assignments
+      .filter((item) => item.progress.total > 0 && !item.isComplete)
+      .sort((a, b) => {
+        const aOverdue = a.progress.overdue > 0 ? 1 : 0
+        const bOverdue = b.progress.overdue > 0 ? 1 : 0
+        if (aOverdue !== bOverdue) return bOverdue - aOverdue
+        if (a.progress.percent !== b.progress.percent) return a.progress.percent - b.progress.percent
+        return new Date(a.dueAt) - new Date(b.dueAt)
+      })
+      .slice(0, 4)
+
     res.json({
-      groups: rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        creatorName: row.creator_name,
-        createdAt: row.created_at,
-        memberCount: row.member_count,
-        pendingInvites: row.pending_invites,
-        progress: { confirmed: row.confirmed, total: row.total },
-        members: row.members,
+      greetingName: req.user.name.split(' ')[0],
+      summary: {
+        courses: courses.length,
+        students: studentCountResult.rows[0].count,
+        groups: courses.reduce((sum, course) => sum + course.groupCount, 0),
+        assignments: assignments.length,
+        submitted,
+        total,
+        percent: percent(submitted, total),
+        overdue,
+      },
+      courses,
+      attention,
+      recent: recentResult.rows.map((row) => ({
+        id: row.assignment_id,
+        at: row.confirmed_at,
+        assignmentId: row.assignment_id,
+        assignmentTitle: row.title,
+        courseCode: row.course_code,
+        submissionType: row.submission_type,
+        who:
+          row.submission_type === 'group'
+            ? `${row.group_name} · acknowledged by ${row.confirmed_by_name}`
+            : row.student_name,
       })),
     })
   })
