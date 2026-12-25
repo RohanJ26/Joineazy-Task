@@ -214,6 +214,8 @@ npm run dev                 # http://localhost:5173
 
 Open http://localhost:5173. The Vite dev server proxies `/api` to `http://localhost:4000`, so `VITE_API_URL` stays empty locally.
 
+To keep your own professor login, set `ADMIN_NAME`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `backend/.env` before running `npm run db:reset`: the demo courses, groups, assignments and acknowledgments are then seeded under that account (student accounts stay the same). Leave `ADMIN_EMAIL` unset to get the demo professor `teacher@joineazy.dev` / `teacher123`.
+
 `docker-compose.yml` runs `postgres:16-alpine` with user, password and database all set to `joineazy` on host port **5433**, matching `DATABASE_URL` in `backend/.env.example`.
 
 ### Backend scripts
@@ -224,7 +226,7 @@ Open http://localhost:5173. The Vite dev server proxies `/api` to `http://localh
 | `npm start` | Start the API once |
 | `npm run start:prod` | Apply pending migrations, then start the API — used by hosts such as Render |
 | `npm run db:migrate` | Apply pending SQL migrations only (`node src/setup.js`) |
-| `npm run db:reset` | **Drop the schema**, run all migrations, load demo data |
+| `npm run db:reset` | **Drop the schema**, run all migrations, load demo data — the professor comes from `ADMIN_*` when `ADMIN_EMAIL` is set |
 | `npm run db:create-admin` | Create or update a professor account from `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` |
 | `npm test` | Run the API integration tests against `DATABASE_URL` |
 
@@ -249,7 +251,7 @@ Open http://localhost:5173. The Vite dev server proxies `/api` to `http://localh
 | `PORT` | no | API port, default `4000` |
 | `CLIENT_ORIGIN` | production | Comma-separated list of browser origins allowed by CORS, e.g. `https://joineazy-web.vercel.app`. In non-production, `http(s)://localhost:<port>` and `127.0.0.1` are allowed automatically |
 | `ALLOW_VERCEL_PREVIEWS` | no | Set to `true` to also allow `https://*.vercel.app` preview origins |
-| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | for `db:create-admin` | Bootstrap professor account; password at least 8 characters |
+| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | for `db:create-admin`, `db:reset` | Professor account. `db:create-admin` creates or updates it; `db:reset` seeds all demo data under it when `ADMIN_EMAIL` is set (name defaults to one derived from the email). Password at least 8 characters |
 
 ### Frontend
 
@@ -274,6 +276,8 @@ Open http://localhost:5173. The Vite dev server proxies `/api` to `http://localh
 | Student | Ishita Rao | `ishita@joineazy.dev` | `student123` | S1008 |
 
 The login page has **Try a demo account** buttons that fill the professor and Asha credentials.
+
+When `ADMIN_EMAIL` is set in `backend/.env`, `npm run db:reset` seeds every course, group, assignment and acknowledgment described below under that professor account instead of Priya Shah; the demo buttons still fill the demo credentials above.
 
 **Courses (all taught by Priya):**
 
@@ -494,7 +498,7 @@ Deleting a course cascades to its enrollments, groups and assignments (and throu
 ```bash
 cd backend
 npm run db:reset   # tests run against the seeded demo data
-npm test           # node --test tests/api.test.js
+npm test           # node --test tests/api.test.js tests/seed-professor.test.js
 npm run db:reset   # tests mutate data (they acknowledge assignments), so reset afterwards
 ```
 

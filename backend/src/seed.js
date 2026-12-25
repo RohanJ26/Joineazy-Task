@@ -1,11 +1,11 @@
 import bcrypt from 'bcryptjs'
 import { pool } from './db.js'
 import { runMigrations } from './migrate.js'
+import { resolveProfessor } from './seed-professor.js'
 
 const hoursFromNow = (hours) => new Date(Date.now() + hours * 60 * 60 * 1000)
 
-const users = [
-  { key: 'priya', name: 'Priya Shah', email: 'teacher@joineazy.dev', role: 'admin', studentId: null },
+const students = [
   { key: 'asha', name: 'Asha Menon', email: 'asha@joineazy.dev', studentId: 'S1001' },
   { key: 'rohan', name: 'Rohan Iyer', email: 'rohan@joineazy.dev', studentId: 'S1002' },
   { key: 'meera', name: 'Meera Kapoor', email: 'meera@joineazy.dev', studentId: 'S1003' },
@@ -172,22 +172,25 @@ async function main() {
   await pool.query('DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;')
   await runMigrations()
 
+  const professor = resolveProfessor()
   const studentHash = await bcrypt.hash('student123', 10)
-  const teacherHash = await bcrypt.hash('teacher123', 10)
+  const teacherHash = await bcrypt.hash(professor.password, 10)
   const userIds = {}
 
-  for (const person of users) {
+  const { rows: teacherRows } = await pool.query(
+    `INSERT INTO users (name, email, password_hash, role)
+     VALUES ($1, $2, $3, 'admin')
+     RETURNING id`,
+    [professor.name, professor.email, teacherHash]
+  )
+  userIds.priya = teacherRows[0].id
+
+  for (const person of students) {
     const { rows } = await pool.query(
       `INSERT INTO users (name, email, password_hash, role, student_id)
-       VALUES ($1, $2, $3, $4, $5)
+       VALUES ($1, $2, $3, 'student', $4)
        RETURNING id`,
-      [
-        person.name,
-        person.email,
-        person.role === 'admin' ? teacherHash : studentHash,
-        person.role || 'student',
-        person.studentId,
-      ]
+      [person.name, person.email, studentHash, person.studentId]
     )
     userIds[person.key] = rows[0].id
   }
@@ -283,7 +286,11 @@ async function main() {
   }
 
   console.log('Database reset, migrated and seeded.')
-  console.log('Professor  teacher@joineazy.dev / teacher123')
+  console.log(
+    professor.fromEnv
+      ? `Professor  ${professor.email} / the ADMIN_PASSWORD from backend/.env`
+      : 'Professor  teacher@joineazy.dev / teacher123'
+  )
   console.log('Student    asha@joineazy.dev    / student123 (also rohan, meera, dev, kabir, sara, nikhil, ishita)')
 }
 

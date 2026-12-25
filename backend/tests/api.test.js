@@ -2,6 +2,7 @@ import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { createApp } from '../src/app.js'
 import { pool, query } from '../src/db.js'
+import { resolveProfessor } from '../src/seed-professor.js'
 
 // These tests exercise the real Express app against the PostgreSQL database in
 // DATABASE_URL. They expect the seeded demo data (`npm run db:reset` first) and
@@ -41,12 +42,13 @@ async function login(email, password) {
 }
 
 const suffix = Date.now().toString().slice(-5)
+const professor = resolveProfessor()
 let shared = null
 
 async function tokens() {
   if (shared) return shared
   const [teacher, asha, meera, rohan, sara, kabir] = await Promise.all([
-    login('teacher@joineazy.dev', 'teacher123'),
+    login(professor.email, professor.password),
     login('asha@joineazy.dev', 'student123'),
     login('meera@joineazy.dev', 'student123'),
     login('rohan@joineazy.dev', 'student123'),
@@ -64,13 +66,13 @@ test('health endpoint responds', async () => {
 })
 
 test('login validates input and returns role-based redirects', async () => {
-  const bad = await call('/api/auth/login', { method: 'POST', body: { email: 'teacher@joineazy.dev', password: 'wrong' } })
+  const bad = await call('/api/auth/login', { method: 'POST', body: { email: professor.email, password: 'wrong' } })
   assert.equal(bad.status, 401)
 
   const invalid = await call('/api/auth/login', { method: 'POST', body: { email: 'not-an-email', password: '' } })
   assert.equal(invalid.status, 400)
 
-  const teacher = await login('teacher@joineazy.dev', 'teacher123')
+  const teacher = await login(professor.email, professor.password)
   assert.equal(teacher.user.role, 'admin')
   assert.equal(teacher.redirectTo, '/admin')
   assert.ok(teacher.token)
