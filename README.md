@@ -246,7 +246,7 @@ To keep your own professor login, set `ADMIN_NAME`, `ADMIN_EMAIL` and `ADMIN_PAS
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `DATABASE_URL` | yes | PostgreSQL connection string. Local: `postgres://joineazy:joineazy@localhost:5433/joineazy` |
+| `DATABASE_URL` | yes | PostgreSQL connection string. Local: `postgres://joineazy:joineazy@localhost:5433/joineazy`. `localhost`, `127.0.0.1` and `::1` connect without SSL (as the Docker Postgres expects); every other host uses SSL |
 | `JWT_SECRET` | yes | Signing secret for JWTs, at least 16 characters (`openssl rand -base64 32`) |
 | `PORT` | no | API port, default `4000` |
 | `CLIENT_ORIGIN` | production | Comma-separated list of browser origins allowed by CORS, e.g. `https://joineazy-web.vercel.app`. In non-production, `http(s)://localhost:<port>` and `127.0.0.1` are allowed automatically |
@@ -498,7 +498,7 @@ Deleting a course cascades to its enrollments, groups and assignments (and throu
 ```bash
 cd backend
 npm run db:reset   # tests run against the seeded demo data
-npm test           # node --test tests/api.test.js tests/seed-professor.test.js
+npm test           # node --test tests/api.test.js tests/seed-professor.test.js tests/db-connection.test.js
 npm run db:reset   # tests mutate data (they acknowledge assignments), so reset afterwards
 ```
 

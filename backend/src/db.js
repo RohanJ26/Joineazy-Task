@@ -2,6 +2,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import pg from 'pg'
+import { isLocalConnection } from './db-connection.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -21,11 +22,9 @@ if (!connectionString) {
   throw new Error('DATABASE_URL is not set. Copy backend/.env.example to backend/.env and fill it in.')
 }
 
-const isLocal = /(^@|\/\/)(localhost|127\.0\.0\.1)(:|\/|$)/.test(connectionString)
-
 export const pool = new pg.Pool({
   connectionString,
-  ssl: isLocal ? undefined : { rejectUnauthorized: false },
+  ssl: isLocalConnection(connectionString) ? undefined : { rejectUnauthorized: false },
   max: Number(process.env.PG_POOL_MAX || 5),
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 15_000,
