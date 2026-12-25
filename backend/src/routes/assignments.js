@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { query } from '../db.js'
+import { query, withTransaction } from '../db.js'
 import { assertUuid, asyncHandler, HttpError, parse } from '../lib/http.js'
 import {
   assertEnrolled,
@@ -10,6 +10,7 @@ import {
   loadCourseForViewer,
 } from '../lib/access.js'
 import {
+  loadAssignmentGroupIds,
   loadGroupMembers,
   loadGroupTargets,
   loadIndividualTargets,
@@ -40,6 +41,10 @@ const assignmentFields = {
   submissionType: z.enum(['individual', 'group'], {
     errorMap: () => ({ message: 'Choose Individual or Group' }),
   }),
+  groupTargeting: z
+    .enum(['all', 'selected'], { errorMap: () => ({ message: 'Choose who should complete this assignment' }) })
+    .optional(),
+  groupIds: z.array(z.string().uuid('Choose groups from this course')).max(200, 'Too many groups selected').optional(),
 }
 
 const createSchema = z.object({
@@ -58,7 +63,7 @@ async function loadAssignment(id) {
   const assignmentId = assertUuid(id, 'Assignment not found')
   const { rows } = await query(
     `SELECT a.id, a.course_id, a.title, a.description, a.due_at, a.onedrive_url, a.submission_type,
-            a.created_by, a.created_at, a.updated_at,
+            a.group_targeting, a.created_by, a.created_at, a.updated_at,
             c.code AS course_code, c.title AS course_title, c.professor_id
      FROM assignments a
      JOIN courses c ON c.id = a.course_id
@@ -73,6 +78,33 @@ function assertOwnsAssignment(assignment, user, status = 404) {
   if (user.role !== 'admin' || assignment.professor_id !== user.id) {
     throw new HttpError(status, status === 404 ? 'Assignment not found' : 'You can only manage courses you teach')
   }
+}
+
+// Works out which groups a group assignment is for. Individual assignments ignore
+// targeting entirely. For "selected", every chosen group must belong to the course.
+async function resolveGroupTargeting(courseId, submissionType, input) {
+  if (submissionType !== 'group') return { targeting: 'all', groupIds: [] }
+  if (input.groupTargeting !== 'selected') return { targeting: 'all', groupIds: [] }
+
+  const groupIds = [...new Set(input.groupIds || [])]
+  if (groupIds.length === 0) {
+    throw new HttpError(400, 'Choose at least one group for this assignment')
+  }
+
+  const { rows } = await query(
+    `SELECT id FROM groups WHERE course_id = $1 AND id = ANY($2::uuid[])`,
+    [courseId, groupIds]
+  )
+  if (rows.length !== groupIds.length) {
+    throw new HttpError(400, 'Some of the chosen groups are no longer in this course')
+  }
+  return { targeting: 'selected', groupIds }
+}
+
+function sameGroupSet(currentIds, nextIds) {
+  if (currentIds.length !== nextIds.length) return false
+  const next = new Set(nextIds)
+  return currentIds.every((id) => next.has(id))
 }
 
 router.get(
@@ -144,6 +176,11 @@ router.get(
           dueAt: assignment.due_at,
           oneDriveUrl: assignment.onedrive_url,
           submissionType: assignment.submission_type,
+          groupTargeting: assignment.group_targeting,
+          groupIds:
+            assignment.submission_type === 'group' && assignment.group_targeting === 'selected'
+              ? await loadAssignmentGroupIds(assignment.id)
+              : [],
           createdAt: assignment.created_at,
           updatedAt: assignment.updated_at,
           progress,
@@ -181,21 +218,35 @@ router.post(
     const course = await loadCourse(input.courseId)
     assertProfessorOwns(course, req.user)
 
-    const { rows } = await query(
-      `INSERT INTO assignments (title, description, due_at, oneDrive_url, submission_type, course_id, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id`,
-      [
-        input.title,
-        input.description,
-        input.dueAt,
-        input.oneDriveUrl,
-        input.submissionType,
-        course.id,
-        req.user.id,
-      ]
-    )
-    res.status(201).json({ id: rows[0].id })
+    const targeting = await resolveGroupTargeting(course.id, input.submissionType, input)
+
+    const id = await withTransaction(async (run) => {
+      const { rows } = await run(
+        `INSERT INTO assignments
+           (title, description, due_at, oneDrive_url, submission_type, group_targeting, course_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id`,
+        [
+          input.title,
+          input.description,
+          input.dueAt,
+          input.oneDriveUrl,
+          input.submissionType,
+          targeting.targeting,
+          course.id,
+          req.user.id,
+        ]
+      )
+      if (targeting.groupIds.length > 0) {
+        await run(
+          `INSERT INTO assignment_groups (assignment_id, group_id)
+           SELECT $1, unnest($2::uuid[])`,
+          [rows[0].id, targeting.groupIds]
+        )
+      }
+      return rows[0].id
+    })
+    res.status(201).json({ id })
   })
 )
 
@@ -207,29 +258,51 @@ router.patch(
     assertOwnsAssignment(assignment, req.user, 403)
     const input = parse(updateSchema, req.body)
 
-    if (input.submissionType !== assignment.submission_type) {
-      const { rows } = await query(
-        `SELECT count(*)::int AS count FROM submissions WHERE assignment_id = $1`,
-        [assignment.id]
-      )
-      if (rows[0].count > 0) {
-        throw new HttpError(409, 'The submission type cannot change after a submission is acknowledged')
+    const { rows } = await query(
+      `SELECT count(*)::int AS count FROM submissions WHERE assignment_id = $1`,
+      [assignment.id]
+    )
+    const hasSubmissions = rows[0].count > 0
+
+    if (input.submissionType !== assignment.submission_type && hasSubmissions) {
+      throw new HttpError(409, 'The submission type cannot change after a submission is acknowledged')
+    }
+
+    const targeting = await resolveGroupTargeting(assignment.course_id, input.submissionType, input)
+
+    if (hasSubmissions && assignment.submission_type === 'group') {
+      const currentIds =
+        assignment.group_targeting === 'selected' ? await loadAssignmentGroupIds(assignment.id) : []
+      if (targeting.targeting !== assignment.group_targeting || !sameGroupSet(currentIds, targeting.groupIds)) {
+        throw new HttpError(409, 'The groups for this assignment cannot change after a submission is acknowledged')
       }
     }
 
-    await query(
-      `UPDATE assignments
-       SET title = $1, description = $2, due_at = $3, onedrive_url = $4, submission_type = $5, updated_at = now()
-       WHERE id = $6`,
-      [
-        input.title,
-        input.description,
-        input.dueAt,
-        input.oneDriveUrl,
-        input.submissionType,
-        assignment.id,
-      ]
-    )
+    await withTransaction(async (run) => {
+      await run(
+        `UPDATE assignments
+         SET title = $1, description = $2, due_at = $3, onedrive_url = $4,
+             submission_type = $5, group_targeting = $6, updated_at = now()
+         WHERE id = $7`,
+        [
+          input.title,
+          input.description,
+          input.dueAt,
+          input.oneDriveUrl,
+          input.submissionType,
+          targeting.targeting,
+          assignment.id,
+        ]
+      )
+      await run(`DELETE FROM assignment_groups WHERE assignment_id = $1`, [assignment.id])
+      if (targeting.groupIds.length > 0) {
+        await run(
+          `INSERT INTO assignment_groups (assignment_id, group_id)
+           SELECT $1, unnest($2::uuid[])`,
+          [assignment.id, targeting.groupIds]
+        )
+      }
+    })
     res.json({ ok: true })
   })
 )
@@ -278,6 +351,17 @@ router.post(
     if (!group) {
       throw new HttpError(409, 'Create or join a group for this course before acknowledging a group assignment')
     }
+
+    if (assignment.group_targeting === 'selected') {
+      const { rows } = await query(
+        `SELECT 1 FROM assignment_groups WHERE assignment_id = $1 AND group_id = $2`,
+        [assignment.id, group.id]
+      )
+      if (!rows[0]) {
+        throw new HttpError(403, 'This assignment was not given to your group')
+      }
+    }
+
     if (group.creator_id !== req.user.id) {
       throw new HttpError(403, 'Only the group leader can acknowledge a group submission')
     }

@@ -65,7 +65,13 @@ export function ProfessorAssignmentRow({ assignment }) {
               {assignment.title}
             </p>
             <p className="mt-0.5 text-sm text-muted">
-              {assignment.courseCode} · {isGroup ? 'Group' : 'Individual'} · Due {formatWhen(assignment.dueAt)}
+              {assignment.courseCode} ·{' '}
+              {isGroup
+                ? assignment.groupTargeting === 'selected'
+                  ? `Group · ${progress.total} selected ${progress.total === 1 ? 'group' : 'groups'}`
+                  : 'Group'
+                : 'Individual'}{' '}
+              · Due {formatWhen(assignment.dueAt)}
             </p>
           </div>
         </div>

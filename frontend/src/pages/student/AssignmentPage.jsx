@@ -99,6 +99,11 @@ export function StudentAssignmentPage() {
           </span>
           <TypeBadge type={assignment.submissionType} />
           <StatusBadge status={assignment.status} />
+          {isGroup && assignment.groupTargeting === 'selected' ? (
+            <Badge tone="neutral" icon={Users}>
+              Given to {group?.name || 'your group'}
+            </Badge>
+          ) : null}
         </div>
         <h1 className="mt-3 text-balance text-3xl font-semibold tracking-tight text-ink">{assignment.title}</h1>
         <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">

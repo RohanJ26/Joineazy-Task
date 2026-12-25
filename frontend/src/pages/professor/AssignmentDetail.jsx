@@ -10,6 +10,7 @@ import {
   Pencil,
   Trash2,
   Users,
+  UsersRound,
 } from 'lucide-react'
 import { api } from '../../api'
 import {
@@ -110,6 +111,16 @@ export function ProfessorAssignmentPage() {
             {assignment.courseCode}
           </span>
           <TypeBadge type={assignment.submissionType} />
+          {isGroup ? (
+            <Badge
+              tone={assignment.groupTargeting === 'selected' ? 'brand' : 'neutral'}
+              icon={assignment.groupTargeting === 'selected' ? Users : UsersRound}
+            >
+              {assignment.groupTargeting === 'selected'
+                ? `${counts.total} selected ${counts.total === 1 ? 'group' : 'groups'}`
+                : 'All groups'}
+            </Badge>
+          ) : null}
           <Badge tone={assignment.isPastDue ? 'amber' : 'success'} icon={assignment.isPastDue ? Clock : CheckCircle2}>
             {assignment.isPastDue ? 'Past due' : 'Open'}
           </Badge>
@@ -153,6 +164,25 @@ export function ProfessorAssignmentPage() {
             <p className="mt-3 whitespace-pre-line text-[15px] leading-relaxed text-muted">
               {assignment.description || 'No extra description was added for this assignment.'}
             </p>
+            {isGroup ? (
+              <div className="mt-5 flex items-start gap-3 rounded-2xl bg-canvas p-4">
+                <Users className="mt-0.5 h-4 w-4 shrink-0 text-brand-dark" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-ink">
+                    {assignment.groupTargeting === 'selected'
+                      ? 'Assigned to specific groups'
+                      : 'Assigned to every group in the course'}
+                  </p>
+                  <p className="mt-0.5 text-sm leading-relaxed text-muted">
+                    {assignment.groupTargeting === 'selected'
+                      ? assignment.targets.length > 0
+                        ? assignment.targets.map((target) => target.name).join(', ')
+                        : 'The groups this was assigned to no longer exist.'
+                      : 'Groups formed later are included automatically.'}
+                  </p>
+                </div>
+              </div>
+            ) : null}
             <div className="mt-5 border-t border-line pt-4">
               <Button
                 as="a"
@@ -214,7 +244,9 @@ export function ProfessorAssignmentPage() {
                 >
                   {status === 'all'
                     ? isGroup
-                      ? 'Students create groups inside the course — groups appear here as soon as they do.'
+                      ? assignment.groupTargeting === 'selected'
+                        ? 'The groups this assignment was given to no longer exist.'
+                        : 'Students create groups inside the course — groups appear here as soon as they do.'
                       : 'Enroll students in the course to start tracking submissions.'
                     : 'Try another filter to see the rest of the submissions.'}
                 </EmptyState>

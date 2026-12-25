@@ -15,7 +15,7 @@ export function percent(submitted, total) {
 export async function loadStudentAssignments(studentId, courseId = null) {
   const { rows } = await query(
     `SELECT a.id, a.course_id, a.title, a.description, a.due_at, a.onedrive_url,
-            a.submission_type, a.created_by, a.created_at, a.updated_at,
+            a.submission_type, a.group_targeting, a.created_by, a.created_at, a.updated_at,
             c.code AS course_code, c.title AS course_title,
             s.confirmed_at, s.confirmed_by, cu.name AS confirmed_by_name,
             g.id AS group_id, g.name AS group_name, g.creator_id AS group_leader_id,
@@ -40,6 +40,17 @@ export async function loadStudentAssignments(studentId, courseId = null) {
        )
      LEFT JOIN users cu ON cu.id = s.confirmed_by
      WHERE ($2::uuid IS NULL OR a.course_id = $2::uuid)
+       AND (
+         a.submission_type <> 'group'
+         OR a.group_targeting = 'all'
+         OR (
+           g.id IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM assignment_groups ag
+             WHERE ag.assignment_id = a.id AND ag.group_id = g.id
+           )
+         )
+       )
      ORDER BY a.due_at`,
     [studentId, courseId]
   )
@@ -67,6 +78,7 @@ export function mapStudentAssignment(row, studentId) {
     dueAt: row.due_at,
     oneDriveUrl: row.onedrive_url,
     submissionType: row.submission_type,
+    groupTargeting: row.group_targeting || 'all',
     status,
     submitted: status === 'submitted',
     submittedAt: row.confirmed_at || null,
@@ -93,10 +105,15 @@ export function mapStudentAssignment(row, studentId) {
 export async function loadProfessorAssignments(professorId, courseId = null) {
   const { rows } = await query(
     `SELECT a.id, a.course_id, a.title, a.description, a.due_at, a.onedrive_url,
-            a.submission_type, a.created_at, a.updated_at,
+            a.submission_type, a.group_targeting, a.created_at, a.updated_at,
             c.code AS course_code, c.title AS course_title,
             CASE WHEN a.submission_type = 'individual'
               THEN (SELECT count(*)::int FROM course_enrollments ce WHERE ce.course_id = a.course_id)
+              WHEN a.group_targeting = 'selected'
+              THEN (SELECT count(*)::int
+                      FROM assignment_groups ag
+                      JOIN groups g ON g.id = ag.group_id AND g.course_id = a.course_id
+                     WHERE ag.assignment_id = a.id)
               ELSE (SELECT count(*)::int FROM groups g WHERE g.course_id = a.course_id)
             END AS total_targets,
             CASE WHEN a.submission_type = 'individual'
@@ -107,7 +124,14 @@ export async function loadProfessorAssignments(professorId, courseId = null) {
               ELSE (SELECT count(*)::int
                       FROM submissions s
                       JOIN groups g ON g.id = s.group_id AND g.course_id = a.course_id
-                     WHERE s.assignment_id = a.id AND s.group_id IS NOT NULL)
+                     WHERE s.assignment_id = a.id AND s.group_id IS NOT NULL
+                       AND (
+                         a.group_targeting = 'all'
+                         OR EXISTS (
+                           SELECT 1 FROM assignment_groups ag
+                           WHERE ag.assignment_id = a.id AND ag.group_id = g.id
+                         )
+                       ))
             END AS submitted_targets
      FROM assignments a
      JOIN courses c ON c.id = a.course_id
@@ -135,6 +159,7 @@ export function mapProfessorAssignment(row) {
     dueAt: row.due_at,
     oneDriveUrl: row.onedrive_url,
     submissionType: row.submission_type,
+    groupTargeting: row.group_targeting || 'all',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     progress: {
@@ -189,8 +214,9 @@ export async function loadIndividualTargets(assignment) {
   }))
 }
 
-// Group assignment targets: every group in the course with its leader, members
-// and whether the leader has acknowledged the submission.
+// The groups a group assignment was given to, with each group's leader, members
+// and whether the leader has acknowledged the submission. “All groups” covers
+// every group in the course; “selected” covers only the picked groups.
 export async function loadGroupTargets(assignment) {
   const { rows } = await query(
     `SELECT g.id, g.name, g.creator_id AS leader_id, leader.name AS leader_name,
@@ -212,8 +238,15 @@ export async function loadGroupTargets(assignment) {
      LEFT JOIN submissions s ON s.assignment_id = $2 AND s.group_id = g.id
      LEFT JOIN users cu ON cu.id = s.confirmed_by
      WHERE g.course_id = $1
+       AND (
+         $3::text = 'all'
+         OR EXISTS (
+           SELECT 1 FROM assignment_groups ag
+           WHERE ag.assignment_id = $2 AND ag.group_id = g.id
+         )
+       )
      ORDER BY g.name`,
-    [assignment.course_id, assignment.id]
+    [assignment.course_id, assignment.id, assignment.group_targeting || 'all']
   )
 
   return rows.map((row) => ({
@@ -227,6 +260,14 @@ export async function loadGroupTargets(assignment) {
     submittedAt: row.confirmed_at || null,
     submittedByName: row.confirmed_by_name || null,
   }))
+}
+
+export async function loadAssignmentGroupIds(assignmentId) {
+  const { rows } = await query(
+    `SELECT group_id FROM assignment_groups WHERE assignment_id = $1 ORDER BY group_id`,
+    [assignmentId]
+  )
+  return rows.map((row) => row.group_id)
 }
 
 export async function loadGroupMembers(groupId) {

@@ -50,10 +50,24 @@ courseGroups.get(
                   WHERE gm.group_id = g.id
                 ), '[]'::json) AS members,
                 (SELECT count(*)::int FROM assignments a
-                  WHERE a.course_id = $1 AND a.submission_type = 'group') AS assignment_count,
+                  WHERE a.course_id = $1 AND a.submission_type = 'group'
+                    AND (
+                      a.group_targeting = 'all'
+                      OR EXISTS (
+                        SELECT 1 FROM assignment_groups ag
+                        WHERE ag.assignment_id = a.id AND ag.group_id = g.id
+                      )
+                    )) AS assignment_count,
                 (SELECT count(*)::int FROM submissions s
                    JOIN assignments a ON a.id = s.assignment_id
-                  WHERE s.group_id = g.id AND a.course_id = $1 AND a.submission_type = 'group') AS submitted_count
+                  WHERE s.group_id = g.id AND a.course_id = $1 AND a.submission_type = 'group'
+                    AND (
+                      a.group_targeting = 'all'
+                      OR EXISTS (
+                        SELECT 1 FROM assignment_groups ag
+                        WHERE ag.assignment_id = a.id AND ag.group_id = g.id
+                      )
+                    )) AS submitted_count
          FROM groups g
          JOIN users leader ON leader.id = g.creator_id
          WHERE g.course_id = $1
@@ -195,6 +209,13 @@ groups.get(
        LEFT JOIN submissions s ON s.assignment_id = a.id AND s.group_id = $2
        LEFT JOIN users cu ON cu.id = s.confirmed_by
        WHERE a.course_id = $1 AND a.submission_type = 'group'
+         AND (
+           a.group_targeting = 'all'
+           OR EXISTS (
+             SELECT 1 FROM assignment_groups ag
+             WHERE ag.assignment_id = a.id AND ag.group_id = $2
+           )
+         )
        ORDER BY a.due_at`,
       [group.course_id, group.id]
     )

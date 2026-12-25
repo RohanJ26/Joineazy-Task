@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import useSWR, { useSWRConfig } from 'swr'
-import { Check, Plus, User, Users } from 'lucide-react'
+import { Check, Plus, User, Users, UsersRound } from 'lucide-react'
 import { api } from '../../api'
 import {
   Alert,
@@ -27,6 +27,8 @@ const EMPTY = {
   dueLocal: '',
   oneDriveUrl: '',
   submissionType: 'individual',
+  groupTargeting: 'all',
+  groupIds: [],
 }
 
 const TYPE_OPTIONS = [
@@ -40,6 +42,21 @@ const TYPE_OPTIONS = [
     value: 'group',
     title: 'Group',
     description: 'One submission per group. Only the leader acknowledges it, and it counts for every member.',
+    icon: Users,
+  },
+]
+
+const TARGET_OPTIONS = [
+  {
+    value: 'all',
+    title: 'All groups',
+    description: 'Every group in the course, including groups formed later.',
+    icon: UsersRound,
+  },
+  {
+    value: 'selected',
+    title: 'Specific groups',
+    description: 'Only the groups you pick can see and acknowledge it.',
     icon: Users,
   },
 ]
@@ -59,6 +76,9 @@ function validate(values) {
     } catch {
       errors.oneDriveUrl = 'Enter a valid link'
     }
+  }
+  if (values.submissionType === 'group' && values.groupTargeting === 'selected' && values.groupIds.length === 0) {
+    errors.groupIds = 'Choose at least one group'
   }
   return errors
 }
@@ -83,6 +103,11 @@ export function AssignmentForm() {
   const [submitting, setSubmitting] = useState(false)
   const prefilled = useRef(false)
 
+  const courseGroupsSwr = useSWR(
+    values.submissionType === 'group' && values.courseId ? `/api/courses/${values.courseId}/groups` : null
+  )
+  const courseGroups = courseGroupsSwr.data?.groups || []
+
   useEffect(() => {
     if (prefilled.current) return
     if (isEdit && existing) {
@@ -93,6 +118,8 @@ export function AssignmentForm() {
         dueLocal: toLocalInput(existing.dueAt),
         oneDriveUrl: existing.oneDriveUrl,
         submissionType: existing.submissionType,
+        groupTargeting: existing.groupTargeting === 'selected' ? 'selected' : 'all',
+        groupIds: existing.groupIds || [],
       })
       prefilled.current = true
     } else if (!isEdit && presetCourseId) {
@@ -106,6 +133,22 @@ export function AssignmentForm() {
       setValues((current) => ({ ...current, [field]: value }))
       if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }))
     }
+  }
+
+  function changeCourse(event) {
+    const courseId = event.target.value
+    setValues((current) => ({ ...current, courseId, groupIds: [] }))
+    setErrors((current) => ({ ...current, courseId: undefined, groupIds: undefined }))
+  }
+
+  function toggleGroup(groupId) {
+    setValues((current) => ({
+      ...current,
+      groupIds: current.groupIds.includes(groupId)
+        ? current.groupIds.filter((item) => item !== groupId)
+        : [...current.groupIds, groupId],
+    }))
+    if (errors.groupIds) setErrors((current) => ({ ...current, groupIds: undefined }))
   }
 
   function blur(field) {
@@ -129,6 +172,9 @@ export function AssignmentForm() {
       dueAt: new Date(values.dueLocal).toISOString(),
       oneDriveUrl: values.oneDriveUrl.trim(),
       submissionType: values.submissionType,
+      groupTargeting: values.submissionType === 'group' ? values.groupTargeting : 'all',
+      groupIds:
+        values.submissionType === 'group' && values.groupTargeting === 'selected' ? values.groupIds : [],
     }
 
     try {
@@ -164,6 +210,7 @@ export function AssignmentForm() {
 
   const backTo = isEdit ? `/admin/assignments/${id}` : presetCourseId ? `/admin/courses/${presetCourseId}` : '/admin'
   const lockedType = isEdit && existing?.hasSubmissions
+  const selectedCourse = courses.find((course) => course.id === values.courseId)
 
   if (isEdit && editSwr.error) {
     return (
@@ -226,7 +273,7 @@ export function AssignmentForm() {
             <Select
               id="courseId"
               value={values.courseId}
-              onChange={update('courseId')}
+              onChange={changeCourse}
               onBlur={blur('courseId')}
               disabled={isEdit}
               invalid={Boolean(errors.courseId)}
@@ -348,6 +395,123 @@ export function AssignmentForm() {
               </Alert>
             ) : null}
           </fieldset>
+
+          {values.submissionType === 'group' ? (
+            <fieldset>
+              <legend className="mb-2 text-sm font-medium text-ink">Assign to</legend>
+              <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Assign to">
+                {TARGET_OPTIONS.map((option) => {
+                  const Icon = option.icon
+                  const selected = values.groupTargeting === option.value
+                  return (
+                    <label
+                      key={option.value}
+                      className={cn(
+                        'relative flex cursor-pointer gap-3 rounded-2xl border p-4 transition-all has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand has-[:focus-visible]:ring-offset-2',
+                        selected
+                          ? 'border-brand bg-brand-soft/60 ring-4 ring-brand/10'
+                          : 'border-line-strong bg-surface hover:border-brand/40',
+                        lockedType && 'cursor-not-allowed opacity-60'
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="groupTargeting"
+                        value={option.value}
+                        checked={selected}
+                        disabled={lockedType}
+                        onChange={() => {
+                          setValues((current) => ({ ...current, groupTargeting: option.value }))
+                          if (errors.groupIds) setErrors((current) => ({ ...current, groupIds: undefined }))
+                        }}
+                        className="sr-only"
+                      />
+                      <span
+                        className={cn(
+                          'grid h-9 w-9 shrink-0 place-items-center rounded-xl',
+                          selected ? 'bg-brand text-white' : 'bg-canvas text-muted'
+                        )}
+                      >
+                        <Icon className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-2 text-sm font-semibold text-ink">
+                          {option.title}
+                          {selected ? <Check className="h-4 w-4 text-brand" aria-hidden="true" /> : null}
+                        </span>
+                        <span className="mt-1 block text-sm leading-relaxed text-muted">{option.description}</span>
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+
+              {values.groupTargeting === 'selected' ? (
+                <div className="mt-3 rounded-2xl border border-line bg-canvas p-4">
+                  {!values.courseId ? (
+                    <p className="text-sm text-muted">Choose a course first to see its groups.</p>
+                  ) : courseGroupsSwr.error ? (
+                    <Alert tone="danger">We could not load the groups in this course. {courseGroupsSwr.error.message}</Alert>
+                  ) : !courseGroupsSwr.data ? (
+                    <div className="space-y-2" aria-hidden="true">
+                      <Skeleton className="h-12 w-full rounded-xl" />
+                      <Skeleton className="h-12 w-full rounded-xl" />
+                    </div>
+                  ) : courseGroups.length === 0 ? (
+                    <p className="text-sm leading-relaxed text-muted">
+                      No groups have formed in {selectedCourse?.code || 'this course'} yet. Students create their own
+                      groups on the course page — once they do, they will show up here. Choose{' '}
+                      <span className="font-medium text-ink">All groups</span> to give it to whatever groups exist
+                      later.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {courseGroups.map((group) => {
+                        const checked = values.groupIds.includes(group.id)
+                        return (
+                          <li key={group.id}>
+                            <label
+                              className={cn(
+                                'flex cursor-pointer items-center gap-3 rounded-xl border bg-surface px-3 py-2.5 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand',
+                                checked ? 'border-brand' : 'border-line hover:border-brand/40',
+                                lockedType && 'cursor-not-allowed opacity-60'
+                              )}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={lockedType}
+                                onChange={() => toggleGroup(group.id)}
+                                className="h-4 w-4 shrink-0 accent-brand"
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-sm font-semibold text-ink">{group.name}</span>
+                                <span className="block truncate text-xs text-muted">
+                                  Led by {group.leaderName} · {group.memberCount}{' '}
+                                  {group.memberCount === 1 ? 'member' : 'members'}
+                                </span>
+                              </span>
+                            </label>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                  {errors.groupIds ? (
+                    <p id="groupIds-error" className="mt-2 text-sm text-danger">
+                      {errors.groupIds}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {lockedType ? (
+                <Alert tone="info" className="mt-3">
+                  Who this assignment is for is locked because at least one submission has already been acknowledged.
+                </Alert>
+              ) : null}
+            </fieldset>
+          ) : null}
 
           <div className="flex flex-col-reverse gap-2.5 border-t border-line pt-5 sm:flex-row sm:justify-end">
             <Button as={Link} to={backTo} variant="secondary">
